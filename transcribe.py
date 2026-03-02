@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Transcribe a video file using OpenAI Whisper API."""
+
+import argparse
+import sys
+import tempfile
+from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import OpenAI
+from pydub import AudioSegment
+
+load_dotenv()
+
+MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
+CHUNK_SIZE = 20 * 1024 * 1024  # 20 MB target per chunk
+
+
+def extract_audio(video_path: str) -> AudioSegment:
+    """Extract audio from video file as AudioSegment."""
+    print(f"Extracting audio from {video_path}...")
+    return AudioSegment.from_file(video_path)
+
+
+def export_to_mp3(audio: AudioSegment, path: str) -> None:
+    """Export AudioSegment to MP3 file."""
+    audio.export(path, format="mp3", bitrate="128k")
+
+
+def split_audio(audio: AudioSegment, max_size: int = CHUNK_SIZE) -> list[AudioSegment]:
+    """Split audio into chunks that fit under max_size when exported as MP3."""
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as tmp:
+        export_to_mp3(audio, tmp.name)
+        total_size = Path(tmp.name).stat().st_size
+
+    if total_size <= max_size:
+        return [audio]
+
+    num_chunks = (total_size // max_size) + 1
+    chunk_duration_ms = len(audio) // num_chunks
+    chunks = []
+    for i in range(num_chunks):
+        start = i * chunk_duration_ms
+        end = min((i + 1) * chunk_duration_ms, len(audio))
+        chunks.append(audio[start:end])
+
+    print(f"Audio split into {len(chunks)} chunks")
+    return chunks
+
+
+def transcribe_audio(client: OpenAI, audio: AudioSegment, language: str | None, offset_sec: float = 0.0) -> list[dict]:
+    """Transcribe an audio segment via Whisper API. Returns list of {start, text}."""
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        export_to_mp3(audio, tmp.name)
+        tmp_path = tmp.name
+
+    try:
+        with open(tmp_path, "rb") as f:
+            kwargs = {
+                "model": "whisper-1",
+                "file": f,
+                "response_format": "verbose_json",
+                "timestamp_granularities": ["segment"],
+            }
+            if language:
+                kwargs["language"] = language
+
+            response = client.audio.transcriptions.create(**kwargs)
+
+        segments = []
+        for seg in response.segments:
+            segments.append({"start": seg.start + offset_sec, "text": seg.text.strip()})
+        return segments
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+def format_timestamp(seconds: float) -> str:
+    """Format seconds as [HH:MM:SS]."""
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    return f"[{h:02d}:{m:02d}:{s:02d}]"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Transcribe a video file using OpenAI Whisper.")
+    parser.add_argument("video", help="Path to the video file")
+    parser.add_argument("-o", "--output", help="Output file path (default: <video>.txt)")
+    parser.add_argument("-l", "--language", help="Language code (default: auto-detect)")
+    args = parser.parse_args()
+
+    video_path = Path(args.video)
+    if not video_path.exists():
+        print(f"Error: file not found: {video_path}", file=sys.stderr)
+        sys.exit(1)
+
+    output_path = Path(args.output) if args.output else video_path.with_suffix(".txt")
+
+    client = OpenAI()
+    audio = extract_audio(str(video_path))
+    chunks = split_audio(audio)
+
+    all_segments = []
+    offset = 0.0
+    for i, chunk in enumerate(chunks):
+        if len(chunks) > 1:
+            print(f"Transcribing chunk {i + 1}/{len(chunks)}...")
+        else:
+            print("Transcribing...")
+        segments = transcribe_audio(client, chunk, args.language, offset_sec=offset)
+        all_segments.extend(segments)
+        offset += len(chunk) / 1000.0  # pydub uses milliseconds
+
+    lines = [f"{format_timestamp(seg['start'])} {seg['text']}" for seg in all_segments]
+    result = "\n".join(lines)
+
+    output_path.write_text(result, encoding="utf-8")
+    print(f"\nTranscription saved to {output_path}\n")
+    print(result)
+
+
+if __name__ == "__main__":
+    main()
