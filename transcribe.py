@@ -91,11 +91,14 @@ def transcribe_local(audio_path: str, model_size: str, language: str | None) -> 
     kwargs = {"beam_size": 5}
     if language:
         kwargs["language"] = language
-    segments_iter, _info = model.transcribe(audio_path, **kwargs)
+    segments_iter, info = model.transcribe(audio_path, **kwargs)
 
     segments = []
     for seg in segments_iter:
         segments.append({"start": seg.start, "text": seg.text.strip()})
+        progress = seg.end / info.duration * 100
+        print(f"\rProgress: {progress:.0f}%", end="", flush=True)
+    print()
     return segments
 
 
