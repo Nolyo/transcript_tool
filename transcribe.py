@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Transcribe a video file using OpenAI Whisper API."""
+"""Transcribe a video file using OpenAI Whisper API or local faster-whisper."""
 
 import argparse
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from dotenv import load_dotenv
-from openai import OpenAI
 from pydub import AudioSegment
-
-load_dotenv()
 
 MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
 CHUNK_SIZE = 20 * 1024 * 1024  # 20 MB target per chunk
@@ -48,7 +45,7 @@ def split_audio(audio: AudioSegment, max_size: int = CHUNK_SIZE) -> list[AudioSe
     return chunks
 
 
-def transcribe_audio(client: OpenAI, audio: AudioSegment, language: str | None, offset_sec: float = 0.0) -> list[dict]:
+def transcribe_audio(client, audio: AudioSegment, language: str | None, offset_sec: float = 0.0) -> list[dict]:
     """Transcribe an audio segment via Whisper API. Returns list of {start, text}."""
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
         export_to_mp3(audio, tmp.name)
@@ -75,6 +72,32 @@ def transcribe_audio(client: OpenAI, audio: AudioSegment, language: str | None, 
         Path(tmp_path).unlink(missing_ok=True)
 
 
+def transcribe_local(audio_path: str, model_size: str, language: str | None) -> list[dict]:
+    """Transcribe audio using local faster-whisper. Returns list of {start, text}."""
+    from faster_whisper import WhisperModel
+    import ctranslate2
+
+    if ctranslate2.get_cuda_device_count() > 0:
+        device, compute_type = "cuda", "float16"
+        print(f"Using GPU (CUDA) with {model_size} model")
+    else:
+        device, compute_type = "cpu", "int8"
+        print(f"Using CPU with {model_size} model")
+
+    model = WhisperModel(model_size, device=device, compute_type=compute_type)
+
+    print("Transcribing...")
+    kwargs = {"beam_size": 5}
+    if language:
+        kwargs["language"] = language
+    segments_iter, _info = model.transcribe(audio_path, **kwargs)
+
+    segments = []
+    for seg in segments_iter:
+        segments.append({"start": seg.start, "text": seg.text.strip()})
+    return segments
+
+
 def format_timestamp(seconds: float) -> str:
     """Format seconds as [HH:MM:SS]."""
     h = int(seconds // 3600)
@@ -84,10 +107,22 @@ def format_timestamp(seconds: float) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Transcribe a video file using OpenAI Whisper.")
+    parser = argparse.ArgumentParser(description="Transcribe a video file using OpenAI Whisper or local faster-whisper.")
     parser.add_argument("video", help="Path to the video file")
     parser.add_argument("-o", "--output", help="Output file path (default: <video>.txt)")
     parser.add_argument("-l", "--language", help="Language code (default: auto-detect)")
+    parser.add_argument(
+        "-b", "--backend",
+        choices=["openai", "local"],
+        default="openai",
+        help="Transcription backend (default: openai)",
+    )
+    parser.add_argument(
+        "-m", "--model",
+        default="large-v3",
+        choices=["tiny", "base", "small", "medium", "large-v2", "large-v3"],
+        help="Model size for local backend (default: large-v3)",
+    )
     args = parser.parse_args()
 
     video_path = Path(args.video)
@@ -97,20 +132,43 @@ def main():
 
     output_path = Path(args.output) if args.output else video_path.with_suffix(".txt")
 
-    client = OpenAI()
+    # Extract audio (common to both backends)
+    t0 = time.time()
     audio = extract_audio(str(video_path))
-    chunks = split_audio(audio)
+    extraction_time = time.time() - t0
+    print(f"Audio extraction: {extraction_time:.1f}s")
 
-    all_segments = []
-    offset = 0.0
-    for i, chunk in enumerate(chunks):
-        if len(chunks) > 1:
-            print(f"Transcribing chunk {i + 1}/{len(chunks)}...")
-        else:
-            print("Transcribing...")
-        segments = transcribe_audio(client, chunk, args.language, offset_sec=offset)
-        all_segments.extend(segments)
-        offset += len(chunk) / 1000.0  # pydub uses milliseconds
+    t0 = time.time()
+    if args.backend == "local":
+        # Export audio to a temp mp3 for faster-whisper
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+            export_to_mp3(audio, tmp.name)
+            tmp_path = tmp.name
+        try:
+            all_segments = transcribe_local(tmp_path, args.model, args.language)
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+    else:
+        from dotenv import load_dotenv
+        from openai import OpenAI
+
+        load_dotenv()
+        client = OpenAI()
+        chunks = split_audio(audio)
+
+        all_segments = []
+        offset = 0.0
+        for i, chunk in enumerate(chunks):
+            if len(chunks) > 1:
+                print(f"Transcribing chunk {i + 1}/{len(chunks)}...")
+            else:
+                print("Transcribing...")
+            segments = transcribe_audio(client, chunk, args.language, offset_sec=offset)
+            all_segments.extend(segments)
+            offset += len(chunk) / 1000.0  # pydub uses milliseconds
+    transcription_time = time.time() - t0
+    print(f"Transcription: {transcription_time:.1f}s")
+    print(f"Total: {extraction_time + transcription_time:.1f}s")
 
     lines = [f"{format_timestamp(seg['start'])} {seg['text']}" for seg in all_segments]
     result = "\n".join(lines)
