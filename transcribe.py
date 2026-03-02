@@ -2,6 +2,7 @@
 """Transcribe a video file using OpenAI Whisper API or local faster-whisper."""
 
 import argparse
+import shutil
 import sys
 import tempfile
 import time
@@ -130,7 +131,12 @@ def main():
         print(f"Error: file not found: {video_path}", file=sys.stderr)
         sys.exit(1)
 
-    output_path = Path(args.output) if args.output else video_path.with_suffix(".txt")
+    if args.output:
+        output_path = Path(args.output)
+    else:
+        output_dir = Path(__file__).resolve().parent / "output"
+        output_dir.mkdir(exist_ok=True)
+        output_path = output_dir / video_path.with_suffix(".txt").name
 
     # Extract audio (common to both backends)
     t0 = time.time()
@@ -174,8 +180,14 @@ def main():
     result = "\n".join(lines)
 
     output_path.write_text(result, encoding="utf-8")
-    print(f"\nTranscription saved to {output_path}\n")
-    print(result)
+
+    # Move video to output directory
+    video_dest = output_path.parent / video_path.name
+    if video_path.resolve() != video_dest.resolve():
+        shutil.move(str(video_path), str(video_dest))
+        print(f"Video moved to {video_dest}")
+
+    print(f"Transcription saved to {output_path}")
 
 
 if __name__ == "__main__":

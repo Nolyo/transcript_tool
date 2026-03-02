@@ -107,5 +107,6 @@ transcript_tool/
 ├── requirements.txt    # Dépendances Python
 ├── .env                # Clé API OpenAI (non versionné)
 ├── .gitignore
-└── input/              # Dossier pour les fichiers à transcrire (non versionné)
+├── input/              # Dossier pour les fichiers à transcrire (non versionné)
+└── output/             # Transcriptions générées (non versionné, créé automatiquement)
 ```
