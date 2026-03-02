@@ -93,6 +93,9 @@ def transcribe_local(audio_path: str, model_size: str, language: str | None) -> 
         kwargs["language"] = language
     segments_iter, info = model.transcribe(audio_path, **kwargs)
 
+    if not language:
+        print(f"Detected language: {info.language} ({info.language_probability:.0%} confidence)")
+
     segments = []
     for seg in segments_iter:
         segments.append({"start": seg.start, "text": seg.text.strip()})

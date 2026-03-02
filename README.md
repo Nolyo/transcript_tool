@@ -77,7 +77,7 @@ python3 transcribe.py video.mp4 -b local -o sortie.txt
 | `-b`, `--backend` | `openai` ou `local` | `openai` |
 | `-m`, `--model` | Taille du modèle local : `tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3` | `large-v3` |
 | `-l`, `--language` | Code langue (ex: `fr`, `en`) | auto-détection |
-| `-o`, `--output` | Chemin du fichier de sortie | `<video>.txt` |
+| `-o`, `--output` | Chemin du fichier de sortie | `output/<video>.txt` |
 
 ### Choix du modèle local
 
@@ -90,6 +90,8 @@ python3 transcribe.py video.mp4 -b local -o sortie.txt
 | `large-v3` | ~10 Go | Très lent | Meilleure |
 
 Avec un GPU CUDA, le backend local est nettement plus rapide. La détection GPU/CPU est automatique.
+
+Par défaut, la transcription est enregistrée dans `output/<video>.txt` et le fichier vidéo source est déplacé dans `output/`.
 
 ## Format de sortie
 
